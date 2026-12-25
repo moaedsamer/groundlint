@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `<!-- groundlint-ignore -->` before a paragraph (or quote/table) leaves that block unchecked.
+
 ## 0.2.0
 
 - Check many files at once: `groundlint a.md b.md` or `groundlint docs/`.

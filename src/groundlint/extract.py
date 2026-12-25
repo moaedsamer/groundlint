@@ -34,6 +34,9 @@ class ParsedDocument:
 
 # Block structure
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_IGNORE = re.compile(
+    r"^[ \t]*<!--[ \t]*groundlint-ignore(?:\b(?![-])[^>]*)?-->[ \t]*$", re.IGNORECASE
+)
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))??[ \t]*#*[ \t]*$")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
 _RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
@@ -205,6 +208,7 @@ def _collect_definitions(
 def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
     blocks: list[Block] = []
     pending: Block | None = None
+    ignore_next = False
 
     def flush() -> None:
         nonlocal pending
@@ -213,10 +217,11 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             pending = None
 
     def extend(kind: str, number: int, content: str, marker: str = "", level: int = 0) -> None:
-        nonlocal pending
+        nonlocal pending, ignore_next
         if pending is None or pending.kind != kind:
             flush()
-            pending = Block(kind, number, marker=marker, level=level)
+            pending = Block(kind, number, marker=marker, level=level, ignored=ignore_next)
+            ignore_next = False
         pending.lines.append((number, content))
 
     i = 0
@@ -228,6 +233,7 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
         line, number = lines[i], i + 1
         if i in consumed:
             flush()
+            ignore_next = False
             if consumed[i]:
                 text = line.strip()
                 blocks.append(Block("reference", number, text=text, lines=[(number, text)]))
@@ -237,8 +243,14 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             flush()
             i += 1
             continue
+        if _IGNORE.match(line):
+            flush()
+            ignore_next = True
+            i += 1
+            continue
         if fence := _FENCE.match(line):
             flush()
+            ignore_next = False
             body = []
             i += 1
             while i < len(lines) and not lines[i].lstrip().startswith(fence[1]):
@@ -249,6 +261,7 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             continue
         if heading := _HEADING.match(line):
             flush()
+            ignore_next = False
             level, title = len(heading[1]), heading[2] or ""
             blocks.append(Block("heading", number, level=level, text=title))
             i += 1
@@ -267,6 +280,7 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             continue
         if _RULE.match(line):
             flush()
+            ignore_next = False
             blocks.append(Block("rule", number))
             i += 1
             continue
@@ -277,7 +291,8 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             and _TABLE_SEPARATOR.match(lines[i + 1])
         ):
             flush()
-            table = Block("table", number, header=_split_row(line))
+            table = Block("table", number, header=_split_row(line), ignored=ignore_next)
+            ignore_next = False
             i += 2
             while i < len(lines) and lines[i].strip() and "|" in lines[i]:
                 table.rows.append((i + 1, _split_row(lines[i])))
@@ -292,6 +307,7 @@ def _segment(lines: list[str], consumed: dict[int, bool]) -> list[Block]:
             extend("item", number, item[3].strip(), marker=item[2], level=depth)
         elif _REFERENCE_TITLE.match(_strip_emphasis(line)):
             flush()  # a bare "Sources:" line acts as a low-level heading
+            ignore_next = False
             blocks.append(Block("heading", number, level=7, text=line.strip()))
         elif pending is not None and pending.kind == "item" and line[:1] in (" ", "\t"):
             pending.lines.append((number, line.strip()))
@@ -561,6 +577,27 @@ def _build_claims(blocks: list[Block], reader: _CitationReader) -> tuple[list[Cl
         return claim
 
     for block in blocks:
+        if block.ignored:
+            if block.kind == "paragraph":
+                lead_in, lead_in_urls = "", []
+            if block.kind in ("paragraph", "item"):
+                text, line_at = _join(block.lines)
+                for start, end in split_sentences(text):
+                    sentence_id += 1
+                    block.sentences.append(Sentence(sentence_id, text[start:end], line_at(start)))
+                    skipped += 1
+            elif block.kind == "quote":
+                sentence_id += 1
+                raw = " ".join(content for _, content in block.lines).strip()
+                block.sentences.append(Sentence(sentence_id, raw, block.line))
+                skipped += 1
+            elif block.kind == "table":
+                for number, cells in block.rows:
+                    sentence_id += 1
+                    block.sentences.append(Sentence(sentence_id, " | ".join(cells), number))
+                    skipped += 1
+            continue
+
         if block.kind == "heading":
             heading = reader.read(block.text, block.line)[2]
             previous, lead_in, lead_in_urls = "", "", []

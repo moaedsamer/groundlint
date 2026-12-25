@@ -74,3 +74,63 @@ def test_code_blocks_front_matter_and_images_are_ignored() -> None:
     text = "---\ntitle: x\n---\n```\nx = 1 https://a.example/code\n```\n![chart](https://a.example/i.png)\n"
     document = parse_document(text)
     assert document.claims == [] and document.url_lines == {}
+
+
+def test_ignore_comment_skips_following_paragraph_only() -> None:
+    document = parse_document(
+        "<!-- groundlint-ignore -->\n"
+        "Revenue grew 999 percent [source](https://dead.example/404).\n"
+        "The second line of the ignored paragraph is skipped too.\n\n"
+        "Revenue grew 31 percent in 2024.\n"
+    )
+    assert [c.text for c in document.claims] == ["Revenue grew 31 percent in 2024."]
+    assert document.url_lines == {}
+    assert document.skipped == 2
+
+
+def test_ignore_comment_allows_blank_line_and_reason() -> None:
+    document = parse_document(
+        "<!-- groundlint-ignore: intentional mistake -->\n\n"
+        "The sun orbits the earth every 24 hours.\n\n"
+        "Water boils at 100 degrees Celsius.\n"
+    )
+    assert [c.text for c in document.claims] == ["Water boils at 100 degrees Celsius."]
+    assert document.skipped == 1
+
+
+def test_ignore_comment_covers_quotes_and_tables_but_not_across_headings_or_code() -> None:
+    document = parse_document(
+        "<!-- groundlint-ignore -->\n"
+        "> We ship to one hundred sites every day.\n> — Maya Chen\n\n"
+        "<!-- groundlint-ignore -->\n"
+        "| Metric | Value |\n|---|---|\n| Staff | 310 |\n\n"
+        "<!-- groundlint-ignore -->\n"
+        "## Next section\n\n"
+        "Revenue reached 12 million in 2025.\n\n"
+        "```markdown\n<!-- groundlint-ignore -->\n```\n\n"
+        "Costs fell 8 percent in 2025.\n"
+    )
+    assert [c.text for c in document.claims] == [
+        "Revenue reached 12 million in 2025.",
+        "Costs fell 8 percent in 2025.",
+    ]
+
+
+def test_ignored_paragraph_not_counted_in_pipeline_results_and_renders_html() -> None:
+    from groundlint.models import Page, SourceDoc, Verdict
+    from groundlint.pipeline import verify
+    from groundlint.report import html_report
+
+    source = SourceDoc("memo.txt", "text", [Page("Revenue grew 31 percent in 2024.", 1)])
+    text = (
+        "<!-- groundlint-ignore -->\n"
+        "Revenue fell 99 percent in 1800 [dead](https://dead.example/404).\n\n"
+        "Revenue grew 31 percent in 2024.\n"
+    )
+    report = verify(text, "report.md", documents=[source], fetcher=None)
+    assert len(report.results) == 1
+    assert report.results[0].verdict is Verdict.VERIFIED
+    assert report.links == []
+    assert report.skipped == 1
+    html = html_report.render(report)
+    assert "Revenue fell 99 percent in 1800" in html

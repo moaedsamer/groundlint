@@ -111,6 +111,7 @@ class Block:
     sentences: list[Sentence] = field(default_factory=list)
     header: list[str] = field(default_factory=list)
     rows: list[tuple[int, list[str]]] = field(default_factory=list)
+    ignored: bool = False
 
 
 @dataclass
